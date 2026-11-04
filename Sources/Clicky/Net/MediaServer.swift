@@ -102,6 +102,8 @@ final class MediaServer: @unchecked Sendable {
         let length = end - start + 1
         var head = "HTTP/1.1 \(partial ? "206 Partial Content" : "200 OK")\r\n"
         head += "Content-Type: \(item.mime)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+        // The Cast media receiver is a web page; it may fetch with CORS.
+        head += "Access-Control-Allow-Origin: *\r\n"
         if partial { head += "Content-Range: bytes \(start)-\(end)/\(item.size)\r\n" }
         head += "transferMode.dlna.org: \(item.mime.hasPrefix("image") ? "Interactive" : "Streaming")\r\n"
         head += "contentFeatures.dlna.org: \(DLNA.features)\r\nServer: Clicky UPnP/1.0 DLNADOC/1.50\r\n\r\n"

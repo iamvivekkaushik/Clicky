@@ -1,6 +1,6 @@
 # Clicky
 
-A macOS menu bar app that controls a Samsung **The Frame** TV over your local network. No cloud, no Samsung account.
+A macOS menu bar app that controls a Samsung **The Frame** TV over your local network. No cloud, no Samsung account. It also controls **Android TV and Google TV** (see [Android TV and Google TV](#android-tv-and-google-tv)).
 
 It started as a Samsung port of an LG webOS menu bar remote. LG's picture sliders became Art Mode controls, since that's what The Frame does that other TVs don't.
 
@@ -12,12 +12,12 @@ It started as a Samsung port of an LG webOS menu bar remote. LG's picture slider
 | **Remote** | D‑pad, Home/Back/Settings/Exit, media keys, pointer pad, channel ±, keyboard input, Source/Info/Guide. Arrow keys, Return and Delete work while this tab is open | `samsung.remote.control` WebSocket |
 | **Apps** | Installed apps and named HDMI inputs; click to open, right‑click to quit, hide or add to favorites. The Now tab has Close for the app on screen | `ed.installedApp.get`, falling back to REST status probes on Tizen 6.5+ |
 | **Art Mode** | Art Mode on/off, current artwork, matte style and color, your collection with thumbnails, drag‑and‑drop photo upload, delete, slideshow, art brightness, color tone, motion sensor and auto brightness | `com.samsung.art-app` WebSocket, plus a TLS socket for image transfers |
-| **Cast** | AirPlay mirroring shortcut; plays a local video, song or photo on the TV | This Mac serves the file over HTTP; DLNA AVTransport on the TV pulls it |
+| **Cast** | AirPlay mirroring shortcut (Chrome's Cast on Android TV); plays a local video, song or photo on the TV | This Mac serves the file over HTTP; DLNA AVTransport on Samsung, or Google Cast's Default Media Receiver on Android TV, pulls it |
 | **Activity** | Screen time for today, 7 days or 30 days: per app, per input and Art Mode | Counted locally while the Mac is awake; stored in `~/Library/Application Support/Clicky/activity.json` |
 
 The power button wakes the TV with Wake‑on‑LAN and turns it fully off with a long‑press `KEY_POWER`. A short press on The Frame only toggles Art Mode.
 
-**Several TVs.** The arrows next to the TV name switch between saved TVs or add another. Each TV keeps its own pairing token, inputs, favorites, hidden apps and app list; Clicky controls one at a time. Screen time is shared across them.
+**Several TVs.** The arrows next to the TV name switch between saved TVs or add another, Samsung and Android alike. Each TV keeps its own pairing token, inputs, favorites, hidden apps and app list; Clicky controls one at a time. Screen time is shared across them.
 
 ## Build and run
 
@@ -28,9 +28,24 @@ scripts/build-app.sh --install
 open /Applications/Clicky.app
 ```
 
-Clicky was called FrameTV; on its first launch it picks up FrameTV's TVs, pairing, settings and screen time. The first launch finds TVs with SSDP. Pick yours, then choose **Allow** on the TV. The pairing token is stored in the `com.vivekkaushik.clicky.settings` defaults domain.
+Clicky was called FrameTV; on its first launch it picks up FrameTV's TVs, pairing, settings and screen time. The first launch finds Samsung TVs with SSDP and Android TVs with Bonjour. Pick yours, then choose **Allow** on a Samsung TV, or type the code an Android TV shows. The pairing token and the Android client certificate are stored in the `com.vivekkaushik.clicky.settings` defaults domain.
 
 To turn the TV on from the Mac, enable **Settings › General › Network › Expert Settings › Power On with Mobile** on the TV.
+
+## Android TV and Google TV
+
+Clicky speaks the Android TV Remote Service (protocol v2), the one Google's TV remote app uses. Google TV devices and most Android TVs (Sony, TCL, Hisense, Xiaomi, Philips, Chromecast with Google TV) run it, with no developer mode or ADB.
+
+- **Pairing.** Clicky makes a self-signed RSA client certificate once and keeps it with its settings. Connecting on TLS port 6467 makes the TV show a six-character code; a SHA-256 of both certificates' public keys and the code proves the certificate, and the TV then accepts it on port 6466. The first byte of the hash must equal the first byte of the code, so a mistyped code is caught before anything is sent.
+- **What works.** Now Playing (the TV pushes the app in front, its power state and volume), the remote keys, text into the open field, opening apps by deep link or `market://launch?id=<package>`, Home for Close, HDMI 1–4 (`KEYCODE_TV_INPUT_HDMI_n`), Cast and Activity. Power off is `KEYCODE_POWER`; power on is `KEYCODE_POWER` while the remote connection survives standby, otherwise Wake-on-LAN to the MAC address from this Mac's ARP cache.
+- **Cast.** Files play through Google Cast on port 8009 (TLS, `CastMessage` protobufs with JSON payloads, 4-byte length prefix): Clicky launches the Default Media Receiver (`CC1AD845`), sends `LOAD` with this Mac's file URL and polls `GET_STATUS`. When a video ends Clicky closes the receiver, so the TV goes back to what it showed before. The receiver reports a photo as `PAUSED` with no length and answers `PLAY` with `NOT_SUPPORTED`, so photos show as "Showing on the TV" without a pause button.
+- **What doesn't.** Art Mode is The Frame's own service, so that tab is hidden. The protocol has no pointer, so the cursor pad is too. The volume slider presses volume keys until the level matches, since the TV reports its volume but takes no level. Android TVs don't list their apps: the Apps tab shows popular apps and adds any others once they're on screen.
+
+Notes from testing on a Xiaomi Mi TV (MiTV-AXSO2, remote service 7.00):
+- A certificate the TV doesn't know fails the TLS handshake (`errSSLPeerBadCert`, -9825), which Clicky reads as "not paired".
+- The TV pings every 5 seconds and drops clients that don't answer; Clicky treats 20 seconds of silence as a lost connection.
+- The app in front arrives as `RemoteImeKeyInject.app_info.app_package` about a second after it changes, including the launcher (`com.google.android.tvlauncher`) after Home.
+- Turning it off with the remote is a full shutdown, not standby (`sys.boot.reason` is `shutdown,userrequested` and uptime restarts). Its only network link is Wi-Fi and it has no network standby setting, so nothing over the network turns it on; Wake-on-LAN goes unanswered and the TV's address stops answering ARP.
 
 ## Sharing
 
@@ -50,6 +65,7 @@ The same binary has a command-line mode for checking the protocols against a rea
 swift build
 .build/debug/Clicky --probe discover
 .build/debug/Clicky --probe use 192.168.0.205
+.build/debug/Clicky --probe use 192.168.0.226 android
 .build/debug/Clicky --probe tvs
 .build/debug/Clicky --probe add 192.168.0.206
 .build/debug/Clicky --probe switch 1
@@ -62,9 +78,11 @@ swift build
 .build/debug/Clicky --probe art-raw get_artmode_settings
 .build/debug/Clicky --probe upload-test
 .build/debug/Clicky --probe snapshot ./snapshots
+.build/debug/Clicky --probe key 3
+.build/debug/Clicky --probe cast ~/Movies/clip.mp4 20
 ```
 
-`upload-test` uploads a generated image to My Photos, reads it back and deletes it. `snapshot` renders every tab to PNG with live data. Set `CLICKY_DEBUG=1` to print raw WebSocket traffic.
+`upload-test` uploads a generated image to My Photos, reads it back and deletes it. `snapshot` renders every tab to PNG with live data. `pair` on an Android TV asks for the code the TV shows; `key` presses one Android KeyEvent code; `cast <file> [seconds]` plays a file the way the Cast tab does and prints its progress. Set `CLICKY_DEBUG=1` to print raw WebSocket and Android TV traffic, and `CLICKY_SETTINGS=<domain>` to use another defaults domain so probes don't touch the app's saved TVs.
 
 ## What Samsung doesn't expose locally
 
@@ -77,7 +95,8 @@ swift build
 
 ```
 Sources/Clicky/
-  Net/        REST + SSDP + Wake-on-LAN, WebSocket channels, Art API + image transfer, UPnP, DLNA file server
+  Net/        REST + SSDP + Wake-on-LAN, WebSocket channels, Art API + image transfer, UPnP, DLNA file server,
+              Android TV remote (TLS + protobuf, pairing, client certificate, Bonjour discovery), Google Cast
   Model/      TVController (polling, state, actions), preferences, activity store, cast session, catalogs
   Views/      Menu bar popover and one view per tab
   Probe.swift Command-line diagnostics

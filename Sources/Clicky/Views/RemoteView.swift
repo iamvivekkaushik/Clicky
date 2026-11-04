@@ -29,7 +29,11 @@ struct RemoteView: View {
                     Spacer()
                     VStack(spacing: 14) {
                         IconButton(symbol: "gearshape", size: 36, help: "TV settings") { tv.press(.menu) }
-                        IconButton(symbol: "xmark", size: 36, help: "Exit") { tv.press(.exit) }
+                        if tv.isAndroid {
+                            IconButton(symbol: "magnifyingglass", size: 36, help: "Search") { tv.press(.search) }
+                        } else {
+                            IconButton(symbol: "xmark", size: 36, help: "Exit") { tv.press(.exit) }
+                        }
                     }
                 }
                 .padding(.horizontal, 6)
@@ -42,7 +46,8 @@ struct RemoteView: View {
                 }
                 Caption("Arrow keys, Return and Delete work while this tab is open.")
             }
-            CursorPad(tv: tv)
+            // The Android TV remote protocol has no pointer.
+            if !tv.isAndroid { CursorPad(tv: tv) }
             VolumeCard(tv: tv)
             HStack(spacing: 8) {
                 WideButton(symbol: "chevron.down", title: "Channel −") { tv.press(.channelDown) }

@@ -2,7 +2,29 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Plays a local file on the TV: this Mac serves it over HTTP and the TV's DLNA renderer pulls it.
+/// Where a file plays: Samsung's DLNA renderer, or the Default Media Receiver on a Google Cast device.
+protocol MediaRenderer {
+    func load(_ url: URL, title: String, mime: String) async throws
+    func play() async throws
+    func pause() async throws
+    func stop() async throws
+    /// The state in UPnP terms (PLAYING, PAUSED_PLAYBACK, STOPPED…), with position and length as H:MM:SS.
+    func status() async throws -> (state: String, elapsed: String, duration: String)
+    /// Lets go of the TV without stopping what plays there.
+    func close()
+}
+
+extension UPnPClient: MediaRenderer {
+    func status() async throws -> (state: String, elapsed: String, duration: String) {
+        let position = try? await position()
+        return (try await transportState(), position?.elapsed ?? "", position?.duration ?? "")
+    }
+
+    func close() {}
+}
+
+/// Plays a local file on the TV: this Mac serves it over HTTP and the TV pulls it, through DLNA on Samsung
+/// and Google Cast on Android TV.
 @MainActor
 final class CastSession: ObservableObject {
     enum State: Equatable {
@@ -16,13 +38,13 @@ final class CastSession: ObservableObject {
     @Published private(set) var duration = ""
 
     private let server = MediaServer()
-    private var host: String?
+    private var renderer: MediaRenderer?
     private var monitor: Task<Void, Never>?
     private var awake: NSObjectProtocol?
 
     var isActive: Bool { state == .starting || state == .playing || state == .paused }
 
-    func play(on host: String) async {
+    func play(on host: String, kind: TVKind) async {
         guard let file else { return }
         guard let mime = DLNA.mime(for: file) else {
             state = .failed("This file type can't be sent. Try MP4 (H.264), MP3 or JPEG.")
@@ -32,13 +54,13 @@ final class CastSession: ObservableObject {
             state = .failed("This Mac doesn't seem to be on the TV's network.")
             return
         }
-        self.host = host
         state = .starting
         do {
             let (port, path) = try await server.serve(file, mime: mime)
             guard let url = URL(string: "http://\(local):\(port)\(path)") else { throw TVError.badResponse("media URL") }
-            let renderer = UPnPClient(host: host)
-            try? await renderer.stop()
+            let renderer: MediaRenderer = kind == .android ? GoogleCastClient(host: host) : UPnPClient(host: host)
+            try? await (self.renderer ?? renderer).stop()
+            self.renderer = renderer
             try await renderer.load(url, title: file.deletingPathExtension().lastPathComponent, mime: mime)
             try await renderer.play()
             state = .playing
@@ -46,13 +68,14 @@ final class CastSession: ObservableObject {
             watch()
         } catch {
             server.stop()
+            renderer?.close()
+            renderer = nil
             state = .failed(error.localizedDescription)
         }
     }
 
     func togglePause() async {
-        guard let host else { return }
-        let renderer = UPnPClient(host: host)
+        guard let renderer else { return }
         if state == .playing {
             try? await renderer.pause()
             state = .paused
@@ -63,7 +86,7 @@ final class CastSession: ObservableObject {
     }
 
     func stop() async {
-        if let host { try? await UPnPClient(host: host).stop() }
+        try? await renderer?.stop()
         end(.idle)
     }
 
@@ -75,13 +98,13 @@ final class CastSession: ObservableObject {
             let began = Date()
             while !Task.isCancelled {
                 try? await Task.sleep(seconds: 2)
-                guard let self, let host = self.host, self.isActive else { return }
-                let renderer = UPnPClient(host: host)
-                if let position = try? await renderer.position() {
-                    self.elapsed = Self.trim(position.elapsed)
-                    self.duration = Self.trim(position.duration)
+                guard let self, let renderer = self.renderer, self.isActive else { return }
+                guard let status = try? await renderer.status() else { continue }
+                if !status.elapsed.isEmpty {
+                    self.elapsed = Self.trim(status.elapsed)
+                    self.duration = Self.trim(status.duration)
                 }
-                switch try? await renderer.transportState() {
+                switch status.state {
                 case "PLAYING": self.state = .playing; stoppedTicks = 0; started = true
                 case "PAUSED_PLAYBACK": self.state = .paused; stoppedTicks = 0; started = true
                 case "STOPPED", "NO_MEDIA_PRESENT":
@@ -97,6 +120,8 @@ final class CastSession: ObservableObject {
     private func end(_ final: State) {
         monitor?.cancel()
         server.stop()
+        renderer?.close()
+        renderer = nil
         keepAwake(false)
         state = final
         elapsed = ""

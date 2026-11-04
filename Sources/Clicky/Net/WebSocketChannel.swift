@@ -157,6 +157,8 @@ enum RemoteKey: String {
     case channelUp = "KEY_CHUP", channelDown = "KEY_CHDOWN"
     case play = "KEY_PLAY", pause = "KEY_PAUSE", stop = "KEY_STOP", rewind = "KEY_REWIND", fastForward = "KEY_FF"
     case source = "KEY_SOURCE", info = "KEY_INFO", guide = "KEY_GUIDE"
+    /// Android TV only; Samsung has no search key.
+    case search = "KEY_SEARCH"
 }
 
 struct TVApp: Identifiable, Hashable, Codable {

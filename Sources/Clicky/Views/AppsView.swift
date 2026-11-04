@@ -55,7 +55,9 @@ struct AppsView: View {
                     }
                 }
                 HStack(alignment: .firstTextBaseline) {
-                    Caption("Click to open on the TV. Right-click to quit, hide or change favorites.")
+                    Caption(tv.isAndroid
+                            ? "Click to open on the TV. Android TVs don't list their apps, so others appear once they're on screen. Right-click to hide or change favorites."
+                            : "Click to open on the TV. Right-click to quit, hide or change favorites.")
                     Spacer(minLength: 8)
                     if hiddenCount > 0 || showHidden {
                         Button(showHidden ? "Done" : "\(hiddenCount) hidden") { showHidden.toggle() }
@@ -113,7 +115,7 @@ private struct AppCell: View {
                 Button(favorite ? "Remove from Favorites" : "Add to Favorites") { tv.prefs.toggleFavorite(app.id) }
             }
             Button("Open on TV") { tv.launch(app.id) }
-            Button("Quit on TV") { tv.close(app.id) }
+            if !tv.isAndroid { Button("Quit on TV") { tv.close(app.id) } }
             Divider()
             Button(hidden ? "Unhide" : "Hide from Clicky") { tv.prefs.toggleHidden(app.id) }
         }

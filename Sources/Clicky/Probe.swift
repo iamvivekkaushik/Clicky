@@ -3,18 +3,19 @@ import SwiftUI
 
 /// Command-line diagnostics: `Clicky --probe <command>`.
 ///
-///   discover            list Samsung TVs on the network
-///   use <ip>            save the TV address
+///   discover            list Samsung and Android TVs on the network
+///   use <ip> [android]  save the TV address (Samsung unless android is given)
 ///   tvs                 list saved TVs (* is active)
 ///   add [ip]            save another TV and make it active (no ip: stop at setup)
 ///   switch <n>          make TV number n from `tvs` active
 ///   forget              remove the active TV
-///   pair                pair with the TV (choose Allow on the TV)
+///   pair                pair with the TV (Samsung: choose Allow on the TV; Android: type the code it shows)
 ///   wake                send Wake-on-LAN and wait for the TV
 ///   launch <app id>     open an app the way the Apps tab does and wait for it on screen
 ///   close <app id>      quit an app the way the Close button does and wait for it to stop
 ///   input <port>        switch input the way the input buttons do
 ///   status              connect and print everything the app knows
+///   cast <file> [s]     play a file the way the Cast tab does, print progress for s seconds (15), then stop
 ///   upload-test         upload a generated image to My Photos, read it back, delete it
 ///   snapshot <folder>   render every tab to PNG using live data
 enum Probe {
@@ -39,12 +40,13 @@ enum Probe {
         switch arguments.first ?? "status" {
         case "discover":
             for found in await Discovery.scan() {
-                print("\(found.host)\t\(found.name)\t\(found.model)\(found.isFrame ? "\tThe Frame" : "")")
+                print("\(found.host)\t\(found.name)\t\(found.model)\(found.isFrame ? "\tThe Frame" : "")\t\(found.kind.rawValue)")
             }
         case "use":
-            guard arguments.count > 1 else { throw TVError.badResponse("usage: use <ip>") }
+            guard arguments.count > 1 else { throw TVError.badResponse("usage: use <ip> [android]") }
             tv.prefs.host = arguments[1]
-            print("saved \(arguments[1])")
+            tv.prefs.kind = arguments.dropFirst(2).first == "android" ? .android : .samsung
+            print("saved \(arguments[1]) (\(tv.prefs.kind.rawValue))")
         case "tvs":
             for (index, profile) in tv.prefs.tvs.enumerated() {
                 let mark = profile.id == tv.prefs.activeID ? "*" : " "
@@ -53,8 +55,9 @@ enum Probe {
         case "add":
             tv.addTV()
             if arguments.count > 1 {
-                tv.choose(host: arguments[1])
-                print("added \(arguments[1]); now active")
+                let kind = await Discovery.kind(of: arguments[1])
+                tv.choose(host: arguments[1], kind: kind)
+                print("added \(arguments[1]) (\(kind.rawValue)); now active")
             } else {
                 print("new TV waiting for setup")
             }
@@ -68,6 +71,16 @@ enum Probe {
             let name = tv.prefs.active.displayName
             tv.forgetTV()
             print("forgot \(name); active: \(tv.prefs.active.displayName)")
+        case "pair" where tv.isAndroid:
+            tv.requestPairing()
+            await tv.tick()
+            guard tv.link == .enterCode else { throw TVError.badResponse("pairing didn't start: \(tv.link)") }
+            print("Code shown on the TV: ", terminator: "")
+            fflush(stdout)
+            tv.submitPairingCode(readLine() ?? "")
+            while tv.link == .pairing { try await Task.sleep(seconds: 0.2) }
+            await tv.tick()
+            print("link: \(tv.link)")
         case "pair":
             tv.requestPairing()
             print("Choose Allow on the TV…")
@@ -78,6 +91,21 @@ enum Probe {
             let start = Date()
             let on = await tv.powerOn(timeout: 40)
             print(on ? "TV on after \(String(format: "%.1f", Date().timeIntervalSince(start)))s" : "TV didn't turn on within 40s")
+        case "launch" where tv.isAndroid:
+            guard arguments.count > 1 else { throw TVError.badResponse("usage: launch <package>") }
+            await tv.tick()
+            tv.launch(arguments[1])
+            try await Task.sleep(seconds: 6)
+            await tv.tick()
+            print("on screen: \(tv.title(for: tv.screen))")
+        case "key" where tv.isAndroid:
+            // key <Android KeyEvent code> — presses one key
+            guard arguments.count > 1, let code = Int(arguments[1]) else { throw TVError.badResponse("usage: key <code>") }
+            try await warm(tv)
+            tv.sendRawAndroidKey(code)
+            try await Task.sleep(seconds: 4)
+            await tv.tick()
+            report(tv)
         case "launch":
             guard arguments.count > 1, let host = tv.prefs.host else { throw TVError.badResponse("usage: launch <app id>") }
             await tv.tick()
@@ -139,6 +167,17 @@ enum Probe {
             if arguments.count > 2 { params["data"] = try JSONSerialization.jsonObject(with: Data(arguments[2].utf8)) }
             try await channel.send(["method": "ms.channel.emit", "params": params])
             try await Task.sleep(seconds: 6)
+        case "cast":
+            guard arguments.count > 1, let host = tv.prefs.host else { throw TVError.badResponse("usage: cast <file> [seconds]") }
+            tv.cast.file = URL(fileURLWithPath: arguments[1])
+            await tv.cast.play(on: host, kind: tv.prefs.kind)
+            let end = Date().addingTimeInterval(arguments.count > 2 ? Double(arguments[2]) ?? 15 : 15)
+            while Date() < end, tv.cast.isActive {
+                print("\(tv.cast.state) \(tv.cast.elapsed) / \(tv.cast.duration)")
+                try await Task.sleep(seconds: 2)
+            }
+            if tv.cast.isActive { await tv.cast.stop() }
+            print("final: \(tv.cast.state)")
         case "upload-test":
             try await uploadTest(tv)
         case "snapshot":
@@ -203,7 +242,11 @@ enum Probe {
     @MainActor
     private static func report(_ tv: TVController) {
         print("link:        \(tv.link)")
-        print("tv:          \(tv.info?.displayName ?? "-") \(tv.info?.modelName ?? "") frame=\(tv.info?.isFrame ?? false) power=\(tv.info?.device.powerState ?? "-")")
+        if tv.isAndroid {
+            print("tv:          \(tv.prefs.active.displayName) \(tv.modelName) android mac=\(tv.prefs.macAddress ?? "-")")
+        } else {
+            print("tv:          \(tv.info?.displayName ?? "-") \(tv.info?.modelName ?? "") frame=\(tv.info?.isFrame ?? false) power=\(tv.info?.device.powerState ?? "-")")
+        }
         print("screen:      \(tv.title(for: tv.screen))")
         print("volume:      \(tv.volumeKnown ? "\(Int(tv.volume))" : "unknown") muted=\(tv.muted)")
         print("apps:        \(tv.apps.count) installed, \(tv.icons.count) icons; favorites \(tv.prefs.favorites)")
@@ -223,7 +266,7 @@ enum Probe {
 
     @MainActor
     private static func snapshot(_ tv: TVController, to folder: URL) throws {
-        for tab in Tab.allCases {
+        for tab in Tab.available(for: tv.prefs.kind) {
             try render(PopoverView(tv: tv, tab: tab), to: folder.appendingPathComponent("popover-\(tab.rawValue).png"))
             try render(fullContent(tv, tab), to: folder.appendingPathComponent("full-\(tab.rawValue).png"))
         }

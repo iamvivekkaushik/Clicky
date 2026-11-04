@@ -20,6 +20,8 @@ enum TVError: LocalizedError {
     case notConnected
     case badResponse(String)
     case art(String)
+    case cast(String)
+    case wrongCode
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +31,8 @@ enum TVError: LocalizedError {
         case .notConnected: return "Not connected to the TV."
         case .badResponse(let what): return "Unexpected reply from the TV (\(what))."
         case .art(let what): return "Art Mode error: \(what)."
+        case .cast(let what): return "Google Cast: \(what)."
+        case .wrongCode: return "That code doesn't match the one on the TV."
         }
     }
 }

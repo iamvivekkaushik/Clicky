@@ -1,9 +1,18 @@
 import Foundation
 
+enum TVKind: String, Codable {
+    /// Tizen TVs, The Frame among them.
+    case samsung
+    /// Android TV and Google TV, through the Android TV Remote Service.
+    case android
+}
+
 /// One saved TV and everything Clicky keeps for it.
 struct TVProfile: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
     var host: String?
+    /// nil for TVs saved before Clicky knew Android TV; those are all Samsung.
+    var kind: TVKind?
     /// Pairing token issued by the TV for this client.
     var token: String?
     var macAddress: String?
@@ -51,7 +60,9 @@ private enum LegacyNames {
 final class Preferences: ObservableObject {
     static let store: UserDefaults = {
         // Not the bundle id itself: the --probe binary has no bundle and must read the same domain.
-        let store = UserDefaults(suiteName: "com.vivekkaushik.clicky.settings") ?? .standard
+        // CLICKY_SETTINGS names another one, so probes can try a TV without touching the app's saved TVs.
+        let suite = ProcessInfo.processInfo.environment["CLICKY_SETTINGS"] ?? "com.vivekkaushik.clicky.settings"
+        let store = UserDefaults(suiteName: suite) ?? .standard
         LegacyNames.migrate(into: store)
         return store
     }()
@@ -60,6 +71,7 @@ final class Preferences: ObservableObject {
     @Published private(set) var activeID: String
 
     @Published var host: String? { didSet { edit { $0.host = host } } }
+    @Published var kind: TVKind { didSet { edit { $0.kind = kind } } }
     @Published var token: String? { didSet { edit { $0.token = token } } }
     @Published var macAddress: String? { didSet { edit { $0.macAddress = macAddress } } }
     @Published var roomName: String { didSet { edit { $0.roomName = roomName } } }
@@ -82,6 +94,7 @@ final class Preferences: ObservableObject {
         self.tvs = tvs
         activeID = active.id
         host = active.host
+        kind = active.kind ?? .samsung
         token = active.token
         macAddress = active.macAddress
         roomName = active.roomName
@@ -128,6 +141,7 @@ final class Preferences: ObservableObject {
         activeID = id
         loading = true
         host = profile.host
+        kind = profile.kind ?? .samsung
         token = profile.token
         macAddress = profile.macAddress
         roomName = profile.roomName

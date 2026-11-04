@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 final class TVController: ObservableObject {
     enum Link: Equatable {
         case setup, offline, standby, needsPairing, pairing, connecting, connected
+        /// Android TV pairing: the TV shows a code to type in here.
+        case enterCode
         case failed(String)
     }
 
@@ -28,6 +30,8 @@ final class TVController: ObservableObject {
 
     @Published private(set) var link: Link = .setup
     @Published private(set) var info: TVInfo?
+    /// Vendor and model an Android TV reports, such as “Google Chromecast”.
+    @Published private(set) var remoteDevice: String?
     @Published private(set) var screen: Screen = .off
     @Published private(set) var volume: Double = 0
     @Published private(set) var volumeKnown = false
@@ -59,6 +63,10 @@ final class TVController: ObservableObject {
 
     private var remote: RemoteClient?
     private var art: ArtClient?
+    private var android: AndroidTVRemote?
+    private var androidPairing: AndroidTVPairing?
+    /// Set when an Android TV was just chosen: pair if it doesn't know this Mac yet.
+    private var pairIfNeeded = false
     private var loop: Task<Void, Never>?
     private var ticking = false
     private var pairingRequested = false
@@ -123,6 +131,7 @@ final class TVController: ObservableObject {
             screen = .off
             return
         }
+        if isAndroid { return await tickAndroid(host) }
         // Results that arrive after a switch to another TV are dropped.
         let profile = prefs.activeID
         do {
@@ -251,6 +260,11 @@ final class TVController: ObservableObject {
         art?.channel.close()
         art = nil
         artConnected = false
+        let client = android
+        android = nil
+        client?.close()
+        androidPairing?.close()
+        androidPairing = nil
         keyboardOpen = false
     }
 
@@ -347,6 +361,162 @@ final class TVController: ObservableObject {
         }
     }
 
+    // MARK: - Android TV
+
+    var isAndroid: Bool { prefs.kind == .android }
+
+    /// Android TVs push their state over the remote connection; a tick keeps it open and catches up after a hold.
+    private func tickAndroid(_ host: String) async {
+        if let android { return androidChanged(android) }
+        guard androidPairing == nil else { return }
+        if pairingRequested { return await beginAndroidPairing(host) }
+        guard Date() >= remoteRetryAt else { return }
+        await openAndroid(host)
+    }
+
+    private func openAndroid(_ host: String) async {
+        let profile = prefs.activeID
+        let client: AndroidTVRemote
+        do { client = try AndroidTVRemote(host: host) } catch { return link = .failed(error.localizedDescription) }
+        client.onChange = { [weak self, weak client] in
+            guard let self, let client, self.android === client else { return }
+            self.androidChanged(client)
+        }
+        client.onKeyboardChange = { [weak self] open in self?.keyboardOpen = open }
+        client.onClose = { [weak self, weak client] in
+            guard let self, let client, self.android === client else { return }
+            self.android = nil
+            self.keyboardOpen = false
+            if self.link == .connected || self.link == .standby { self.link = .connecting }
+            self.refreshSoon(after: 1)
+        }
+        if link != .standby, link != .offline { link = .connecting }
+        do {
+            try await client.connect(timeout: 6)
+            guard prefs.activeID == profile else { return client.close() }
+            android = client
+            remoteFailures = 0
+            pairIfNeeded = false
+            androidChanged(client)
+            if prefs.macAddress == nil, let mac = await WakeOnLAN.macAddress(of: host), prefs.activeID == profile {
+                prefs.macAddress = mac
+            }
+            Task { await loadApps() }
+        } catch TVError.unauthorized {
+            guard prefs.activeID == profile else { return }
+            if pairIfNeeded {
+                pairIfNeeded = false
+                pairingRequested = true
+                await beginAndroidPairing(host)
+            } else {
+                link = .needsPairing
+            }
+        } catch {
+            guard prefs.activeID == profile else { return }
+            remoteFailures += 1
+            remoteRetryAt = Date().addingTimeInterval(Double(min(remoteFailures, 4)) * 4)
+            if remoteFailures >= 2 {
+                setScreen(.off)
+                link = .offline
+            }
+        }
+    }
+
+    private func androidChanged(_ client: AndroidTVRemote) {
+        let device = [client.vendor, client.model].compactMap { $0 }.joined(separator: " ")
+        if !device.isEmpty, device != remoteDevice { remoteDevice = device }
+        if prefs.roomName.isEmpty, !device.isEmpty { prefs.roomName = device }
+        if let level = client.volume, level.max > 0, volumeWrite == nil {
+            volume = Double(level.level) / Double(level.max) * 100
+            volumeKnown = true
+            muted = level.muted
+        }
+        guard client.isOn != false else {
+            link = .standby
+            keyboardOpen = false
+            return setScreen(.off)
+        }
+        link = .connected
+        guard Date() >= holdScreenUntil else { return }
+        guard let id = client.currentApp, !AndroidCatalog.isLauncher(id) else { return setScreen(.tv) }
+        if AndroidCatalog.isInput(id) { return setScreen(prefs.lastInput.map(Screen.input) ?? .tv) }
+        lastVisibleApp = id
+        if prefs.lastInput != nil { prefs.lastInput = nil }
+        if !apps.contains(where: { $0.id == id }) {
+            // Android TVs don't list their apps, so the Apps tab learns them as they come up.
+            apps.append(TVApp(id: id, name: appName(id)))
+            apps.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            Preferences.store.set(try? JSONEncoder().encode(apps), forKey: prefs.appsKey)
+            Task { await loadIcons() }
+        }
+        setScreen(.app(id: id, name: appName(id)))
+    }
+
+    private func appName(_ id: String) -> String {
+        if AppCatalog.isKnown(id) { return AppCatalog.brand(id: id, name: id).name }
+        return apps.first { $0.id == id }?.name ?? AndroidCatalog.name(id)
+    }
+
+    private func beginAndroidPairing(_ host: String) async {
+        let profile = prefs.activeID
+        link = .pairing
+        do {
+            let pairing = try AndroidTVPairing(host: host)
+            androidPairing = pairing
+            try await pairing.begin(clientName: Self.clientName)
+            guard prefs.activeID == profile, androidPairing === pairing else { return pairing.close() }
+            link = .enterCode
+        } catch {
+            guard prefs.activeID == profile else { return }
+            Debug.log("android pairing: \(error.localizedDescription)")
+            androidPairing?.close()
+            androidPairing = nil
+            pairingRequested = false
+            link = .failed("The TV didn't start pairing. Check it's on, then pair again.")
+        }
+    }
+
+    /// The code an Android TV shows while pairing.
+    func submitPairingCode(_ code: String) {
+        guard let pairing = androidPairing else { return }
+        let profile = prefs.activeID
+        link = .pairing
+        Task {
+            do {
+                try await pairing.finish(code: code)
+                guard prefs.activeID == profile, androidPairing === pairing else { return }
+                pairing.close()
+                androidPairing = nil
+                pairingRequested = false
+                remoteRetryAt = .distantPast
+                link = .connecting
+                refreshNow()
+            } catch TVError.wrongCode {
+                guard androidPairing === pairing else { return }
+                link = .enterCode
+                show(TVError.wrongCode.localizedDescription)
+            } catch {
+                guard prefs.activeID == profile, androidPairing === pairing else { return }
+                pairing.close()
+                androidPairing = nil
+                pairingRequested = false
+                link = .failed("Pairing didn't finish. Pair again and type the new code.")
+            }
+        }
+    }
+
+    /// Any Android KeyEvent code, for `--probe key`.
+    func sendRawAndroidKey(_ code: Int) {
+        sendAndroid { try await $0.key(code) }
+    }
+
+    private func sendAndroid(_ action: @escaping (AndroidTVRemote) async throws -> Void) {
+        Task {
+            guard let android else { return report(TVError.notConnected) }
+            do { try await action(android) } catch { report(error) }
+        }
+    }
+
     private func refreshSoon(after seconds: Double = 1.5) {
         Task {
             try? await Task.sleep(seconds: seconds)
@@ -376,20 +546,36 @@ final class TVController: ObservableObject {
         scanning = false
     }
 
-    func choose(host: String) {
+    func choose(_ found: DiscoveredTV) {
+        choose(host: found.host, kind: found.kind, name: found.name)
+    }
+
+    /// Without a kind, as for a typed address, Clicky first checks what answers there.
+    func choose(host: String, kind: TVKind? = nil, name: String? = nil) {
         let host = host.trimmingCharacters(in: .whitespaces)
         guard !host.isEmpty else { return }
         // A TV that's already saved is opened rather than added twice.
         if let saved = prefs.tvs.first(where: { $0.host == host && $0.id != prefs.activeID }) {
             return switchTo(saved.id)
         }
-        if host != prefs.host {
+        guard let kind else {
+            Task { choose(host: host, kind: await Discovery.kind(of: host), name: name) }
+            return
+        }
+        if host != prefs.host || kind != prefs.kind {
             closeChannels()
             prefs.resetConnection()
             resetState()
             prefs.host = host
+            prefs.kind = kind
+            if let name, prefs.roomName.isEmpty { prefs.roomName = name }
+            if !prefs.favoritesCustomized {
+                prefs.favorites = Array((kind == .android ? AppCatalog.androidPopular : AppCatalog.popular).prefix(4))
+            }
         }
-        pairingRequested = true
+        // Samsung asks on the TV when the channel opens. Android TV pairing shows a code, so it only starts
+        // when the TV turns this Mac's certificate down.
+        if kind == .android { pairIfNeeded = true } else { pairingRequested = true }
         link = .connecting
         refreshNow()
     }
@@ -404,6 +590,7 @@ final class TVController: ObservableObject {
         closeChannels()
         prefs.token = nil
         pairingRequested = true
+        pairIfNeeded = false
         remoteFailures = 0
         remoteRetryAt = .distantPast
         link = .pairing
@@ -477,6 +664,8 @@ final class TVController: ObservableObject {
         artSettings = []
         volumeKnown = false
         iconsUnsupported = false
+        remoteDevice = nil
+        pairIfNeeded = false
         remoteFailures = 0
         remoteRetryAt = .distantPast
         artRetryAt = .distantPast
@@ -485,6 +674,7 @@ final class TVController: ObservableObject {
     // MARK: - Remote
 
     func press(_ key: RemoteKey) {
+        if isAndroid { return sendAndroid { try await $0.key(key.androidCode) } }
         send { try await $0.key(key.rawValue) }
     }
 
@@ -506,10 +696,17 @@ final class TVController: ObservableObject {
                 if on {
                     message = nil
                     refreshNow()
+                } else if isAndroid {
+                    // Many Android TVs shut down fully and leave the network; then only their own remote turns them on.
+                    show("The TV didn't wake. It's off the network, so turn it on with its remote. TVs with network standby or Wake on LAN in their settings can wake from here.")
                 } else {
                     show("The TV didn't wake. Check “Power On with Mobile” is on in the TV's network settings.")
                 }
             }
+        } else if isAndroid {
+            sendAndroid { try await $0.key(RemoteKey.power.androidCode) }
+            holdScreenUntil = Date().addingTimeInterval(4)
+            setScreen(.off)
         } else {
             // On The Frame a short press toggles Art Mode; holding it turns the TV off.
             send { try await $0.hold(RemoteKey.power.rawValue, seconds: 3) }
@@ -525,6 +722,7 @@ final class TVController: ObservableObject {
     /// - Deep standby: only Wake-on-LAN works, and only with "Power On with Mobile" enabled.
     func powerOn(timeout: TimeInterval = 30) async -> Bool {
         guard let host = prefs.host else { return false }
+        if isAndroid { return await powerOnAndroid(host, timeout: timeout) }
         let rest = TVRestClient(host: host)
         let deadline = Date().addingTimeInterval(timeout)
         var keySentAt = Date.distantPast
@@ -538,6 +736,28 @@ final class TVController: ObservableObject {
                 if channelAllowed, Date().timeIntervalSince(keySentAt) > 4, await pressPowerOnce(host) {
                     keySentAt = Date()
                 }
+            }
+            try? await Task.sleep(seconds: 1)
+        }
+        return false
+    }
+
+    /// Most Android TVs keep the remote service up in standby and wake on KEYCODE_POWER; deeper sleep needs
+    /// Wake-on-LAN first. A reconnected TV reports its power state within a moment.
+    private func powerOnAndroid(_ host: String, timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var keySentAt = Date.distantPast
+        while Date() < deadline, !Task.isCancelled {
+            if let android {
+                if android.isOn == true { return true }
+                if android.isOn == false, Date().timeIntervalSince(keySentAt) > 4 {
+                    try? await android.key(RemoteKey.power.androidCode)
+                    keySentAt = Date()
+                }
+            } else {
+                if let mac = prefs.macAddress { WakeOnLAN.wake(mac: mac, near: host) }
+                remoteRetryAt = .distantPast
+                await tick()
             }
             try? await Task.sleep(seconds: 1)
         }
@@ -564,6 +784,11 @@ final class TVController: ObservableObject {
         prefs.lastInput = nil
         let app = apps.first { $0.id == appID }
         let name = AppCatalog.brand(id: appID, name: app?.name ?? "App").name
+        if isAndroid {
+            sendAndroid { try await $0.launch(AndroidCatalog.link(appID)) }
+            holdScreenUntil = Date().addingTimeInterval(5)
+            return setScreen(.app(id: appID, name: name))
+        }
         Task {
             do {
                 guard let host = prefs.host else { throw TVError.notConnected }
@@ -584,6 +809,12 @@ final class TVController: ObservableObject {
     }
 
     func close(_ appID: String) {
+        // Android TV can't quit an app from a remote; Home leaves it.
+        if isAndroid {
+            press(.home)
+            holdScreenUntil = Date().addingTimeInterval(3)
+            return setScreen(.tv)
+        }
         guard let host = prefs.host else { return report(TVError.notConnected) }
         Task {
             do {
@@ -604,6 +835,13 @@ final class TVController: ObservableObject {
     /// can't be chosen; with one HDMI device that's the right one. It isn't pressed again while that input is
     /// already on screen, since a repeat press may move on to the next port.
     func selectInput(_ port: Int) {
+        if isAndroid {
+            // Android TV has a key per HDMI port.
+            prefs.lastInput = port
+            holdScreenUntil = Date().addingTimeInterval(5)
+            setScreen(.input(port))
+            return sendAndroid { try await $0.key(RemoteKey.androidHDMI(port)) }
+        }
         let alreadyOn = screen == .input(port)
         prefs.lastInput = port
         holdScreenUntil = Date().addingTimeInterval(5)
@@ -614,6 +852,7 @@ final class TVController: ObservableObject {
     func setVolume(_ value: Double) {
         volume = value
         volumeWrite?.cancel()
+        if isAndroid { return setAndroidVolume(value) }
         volumeWrite = Task { [weak self] in
             try? await Task.sleep(seconds: 0.15)
             guard let self, !Task.isCancelled, let host = self.prefs.host else { return }
@@ -622,8 +861,26 @@ final class TVController: ObservableObject {
         }
     }
 
+    /// Android TV reports its volume but takes no level, so the slider presses volume keys until it gets there.
+    private func setAndroidVolume(_ value: Double) {
+        volumeWrite = Task { [weak self] in
+            try? await Task.sleep(seconds: 0.15)
+            guard let self, !Task.isCancelled else { return }
+            guard let android = self.android, let level = android.volume, level.max > 0 else { return self.volumeWrite = nil }
+            let steps = Int((value / 100 * Double(level.max)).rounded()) - level.level
+            for _ in 0..<min(abs(steps), 60) where !Task.isCancelled {
+                try? await android.key((steps > 0 ? RemoteKey.volumeUp : .volumeDown).androidCode)
+                try? await Task.sleep(seconds: 0.05)
+            }
+            try? await Task.sleep(seconds: 0.6)
+            guard !Task.isCancelled else { return }
+            self.volumeWrite = nil
+            self.androidChanged(android)
+        }
+    }
+
     func stepVolume(_ delta: Int) {
-        if volumeKnown {
+        if volumeKnown, !isAndroid {
             setVolume(min(100, max(0, volume + Double(delta))))
         } else {
             press(delta > 0 ? .volumeUp : .volumeDown)
@@ -634,6 +891,7 @@ final class TVController: ObservableObject {
         guard let host = prefs.host else { return }
         let target = !muted
         muted = target
+        if isAndroid { return press(.mute) }
         Task {
             do { try await UPnPClient(host: host).setMuted(target) } catch { press(.mute) }
         }
@@ -641,6 +899,7 @@ final class TVController: ObservableObject {
 
     func sendText(_ text: String) {
         guard !text.isEmpty else { return }
+        if isAndroid { return sendAndroid { try await $0.text(text) } }
         send { try await $0.text(text) }
     }
 
@@ -671,6 +930,14 @@ final class TVController: ObservableObject {
         if apps.isEmpty, let data = Preferences.store.data(forKey: prefs.appsKey),
            let cached = try? JSONDecoder().decode([TVApp].self, from: data) {
             apps = cached
+        }
+        if isAndroid {
+            // Popular apps plus those seen in front; the TV can't say which are installed.
+            let missing = AppCatalog.androidPopular.filter { id in !apps.contains { $0.id == id } }
+            apps = (apps + missing.map { TVApp(id: $0, name: appName($0)) })
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            Preferences.store.set(try? JSONEncoder().encode(apps), forKey: prefs.appsKey)
+            return await loadIcons()
         }
         var list: [TVApp] = []
         var complete = true
@@ -907,6 +1174,8 @@ final class TVController: ObservableObject {
 
     var isConnected: Bool { link == .connected }
 
+    var modelName: String { info?.modelName ?? remoteDevice ?? "" }
+
     func title(for screen: Screen) -> String {
         switch screen {
         case .off: return "TV off"
@@ -921,7 +1190,7 @@ final class TVController: ObservableObject {
         switch screen {
         case .art: return Theme.art
         case .app(let id, let name): return AppCatalog.brand(id: id, name: name).color
-        default: return Theme.samsungBlue
+        default: return isAndroid ? Theme.android : Theme.samsungBlue
         }
     }
 
@@ -939,7 +1208,8 @@ final class TVController: ObservableObject {
         case .offline: return "TV unreachable"
         case .standby: return "Standby"
         case .needsPairing: return "Not paired"
-        case .pairing: return "Waiting for Allow on the TV…"
+        case .pairing: return isAndroid ? "Pairing…" : "Waiting for Allow on the TV…"
+        case .enterCode: return "Enter the code shown on the TV"
         case .connecting: return "Connecting…"
         case .connected: return "Connected"
         case .failed: return "Needs attention"
@@ -949,7 +1219,7 @@ final class TVController: ObservableObject {
     var statusColor: Color {
         switch link {
         case .connected: return Theme.online
-        case .pairing, .connecting, .standby: return Theme.warning
+        case .pairing, .enterCode, .connecting, .standby: return Theme.warning
         case .needsPairing, .failed: return Color(hex: 0xFF453A)
         case .setup, .offline: return Theme.tertiary
         }

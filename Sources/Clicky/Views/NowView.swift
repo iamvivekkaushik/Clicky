@@ -28,7 +28,7 @@ struct NowView: View {
                                 .foregroundColor(accent)
                         }
                         .buttonStyle(.plain)
-                        .help("Quit \(name) on the TV")
+                        .help(tv.isAndroid ? "Leave \(name) for the TV's home screen" : "Quit \(name) on the TV")
                     }
                 }
                 Text(tagline)
@@ -49,9 +49,9 @@ struct NowView: View {
 
     private var tagline: String {
         switch tv.screen {
-        case .off: return "Your Frame is resting. Wake it with the power button."
+        case .off: return tv.isAndroid ? "Your TV is resting. Wake it with the power button." : "Your Frame is resting. Wake it with the power button."
         case .art: return "Art Mode. Your wall, curated."
-        case .tv: return "Your Samsung. Your room. Your control."
+        case .tv: return tv.isAndroid ? "Your TV. Your room. Your control." : "Your Samsung. Your room. Your control."
         case .app: return "Everything you love, on the big screen."
         case .input: return "Your next world starts here."
         }
@@ -60,6 +60,7 @@ struct NowView: View {
 
 struct PairingBanner: View {
     @ObservedObject var tv: TVController
+    @State private var code = ""
 
     var body: some View {
         switch tv.link {
@@ -70,7 +71,9 @@ struct PairingBanner: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(failure ?? "Pair this Mac with your TV")
                             .font(.system(size: 12, weight: .semibold))
-                        Caption("The TV will ask you to allow Clicky. Remote, apps and Art Mode need it.")
+                        Caption(tv.isAndroid
+                                ? "The TV will show a code to type in here. The remote and apps need it."
+                                : "The TV will ask you to allow Clicky. Remote, apps and Art Mode need it.")
                     }
                 }
                 WideButton(symbol: "link", title: "Pair with TV", prominent: true) { tv.pairAgain() }
@@ -81,8 +84,23 @@ struct PairingBanner: View {
                     ProgressView().controlSize(.small)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Check your TV").font(.system(size: 12, weight: .semibold))
-                        Caption("Choose Allow on the TV screen to let Clicky control it.")
+                        Caption(tv.isAndroid ? "Asking the TV to pair…" : "Choose Allow on the TV screen to let Clicky control it.")
                     }
+                }
+            }
+        case .enterCode:
+            Card(tint: Theme.android) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Enter the code on your TV").font(.system(size: 12, weight: .semibold))
+                    Caption("The TV shows six letters and numbers. Type them here to let Clicky control it.")
+                }
+                HStack(spacing: 6) {
+                    TextField("A1B2C3", text: $code)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .onSubmit(submit)
+                    Button("Pair", action: submit)
+                        .disabled(code.filter(\.isHexDigit).count != 6)
                 }
             }
         default:
@@ -93,6 +111,11 @@ struct PairingBanner: View {
     private var failure: String? {
         if case .failed(let reason) = tv.link { return reason }
         return nil
+    }
+
+    private func submit() {
+        tv.submitPairingCode(code)
+        code = ""
     }
 }
 
@@ -212,7 +235,7 @@ struct VolumeCard: View {
                 Image(systemName: "speaker.wave.3.fill").font(.system(size: 10)).foregroundColor(Theme.tertiary)
             }
             HStack(spacing: 8) {
-                Caption(tv.volumeKnown ? "TV speakers" : "Volume steps via remote keys")
+                Caption(tv.volumeKnown ? (tv.isAndroid ? "TV volume" : "TV speakers") : "Volume steps via remote keys")
                 Spacer()
                 IconButton(symbol: tv.muted ? "speaker.slash.fill" : "speaker.fill", size: 24, help: "Mute") { tv.toggleMute() }
                 IconButton(symbol: "minus", size: 24, help: "Volume down") { tv.stepVolume(-1) }

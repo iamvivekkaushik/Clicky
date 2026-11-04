@@ -24,10 +24,14 @@ struct SettingsView: View {
 
             Card {
                 CardHeader(symbol: "tv", title: "Television")
-                info("Name", tv.info?.displayName ?? "—")
-                info("Model", tv.info?.modelName ?? "—")
+                info("Name", tv.info?.displayName ?? (tv.isAndroid ? tv.prefs.active.displayName : "—"))
+                info("Model", tv.modelName.isEmpty ? "—" : tv.modelName)
                 info("Address", tv.prefs.host ?? "—")
-                info("Resolution", tv.info?.device.resolution ?? "—")
+                if tv.isAndroid {
+                    info("Platform", "Android TV")
+                } else {
+                    info("Resolution", tv.info?.device.resolution ?? "—")
+                }
                 if let version = tv.artAPIVersion { info("Art API", version) }
                 HStack(spacing: 6) {
                     TextField("TV IP address", text: $address)
@@ -66,7 +70,9 @@ struct SettingsView: View {
                             .font(.system(size: 11))
                     }
                 }
-                Caption("Name inputs after what's plugged in, like “PS5” or “Apple TV”. Samsung doesn't report the active input over the network, so Clicky remembers the one you picked here.")
+                Caption(tv.isAndroid
+                        ? "Name inputs after what's plugged in, like “PS5” or “Apple TV”. Inputs work on Android TVs with HDMI ports, not on streaming sticks like Chromecast."
+                        : "Name inputs after what's plugged in, like “PS5” or “Apple TV”. Samsung doesn't report the active input over the network, so Clicky remembers the one you picked here.")
             }
 
             Card {
@@ -86,7 +92,9 @@ struct SettingsView: View {
                         launchAtLogin = SMAppService.mainApp.status == .enabled
                     }
                     }
-                Caption("To turn the TV on from here, enable Settings › General › Network › Expert Settings › Power On with Mobile on the TV.")
+                Caption(tv.isAndroid
+                        ? "To turn the TV on from here, keep network standby on in the TV's power settings; some TVs call it Wake on LAN or Remote start. TVs without it shut down fully and only wake with their own remote."
+                        : "To turn the TV on from here, enable Settings › General › Network › Expert Settings › Power On with Mobile on the TV.")
             }
         }
         .onAppear { address = tv.prefs.host ?? "" }
@@ -122,11 +130,11 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 14) {
             Spacer(minLength: 10)
-            Image(systemName: "photo.artframe")
+            Image(systemName: "tv")
                 .font(.system(size: 40, weight: .light))
-                .foregroundColor(Theme.art)
+                .foregroundColor(Theme.samsungBlue)
             VStack(spacing: 4) {
-                Text(savedTV == nil ? "Find your Frame" : "Add another TV").font(.system(size: 17, weight: .semibold))
+                Text(savedTV == nil ? "Find your TV" : "Add another TV").font(.system(size: 17, weight: .semibold))
                 Text("Make sure the TV is on and on the same Wi‑Fi as this Mac.")
                     .font(.system(size: 11.5))
                     .foregroundColor(Theme.secondary)
@@ -146,12 +154,13 @@ struct OnboardingView: View {
                     }
                 }
                 if tv.discovered.isEmpty && !tv.scanning {
-                    Text("No Samsung TVs found yet.").font(.system(size: 11.5)).foregroundColor(Theme.secondary)
+                    Text("No Samsung or Android TVs found yet.").font(.system(size: 11.5)).foregroundColor(Theme.secondary)
                 }
                 ForEach(tv.discovered) { found in
-                    Button { tv.choose(host: found.host) } label: {
+                    Button { tv.choose(found) } label: {
                         HStack(spacing: 10) {
-                            SymbolTile(symbol: found.isFrame ? "photo.artframe" : "tv", color: found.isFrame ? Theme.art : Theme.samsungBlue)
+                            SymbolTile(symbol: found.isFrame ? "photo.artframe" : "tv",
+                                       color: found.isFrame ? Theme.art : found.kind == .android ? Theme.android : Theme.samsungBlue)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(found.name).font(.system(size: 12.5, weight: .semibold))
                                 Text("\(found.model) · \(found.host)").font(.system(size: 10)).foregroundColor(Theme.secondary)
@@ -178,7 +187,7 @@ struct OnboardingView: View {
                         .disabled(address.isEmpty)
                 }
             }
-            Caption("After you connect, the TV asks whether to allow Clicky. Choose Allow with the TV remote.")
+            Caption("After you connect, a Samsung TV asks whether to allow Clicky; choose Allow with the TV remote. An Android or Google TV shows a code to type in here.")
                 .multilineTextAlignment(.center)
             if let savedTV {
                 Button("Back to \(savedTV.displayName)") { tv.cancelSetup() }

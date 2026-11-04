@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 struct TVInfo: Decodable, Equatable {
     struct Device: Decodable, Equatable {
@@ -90,12 +91,15 @@ struct DiscoveredTV: Identifiable, Hashable {
     let name: String
     let model: String
     let isFrame: Bool
+    var kind: TVKind = .samsung
 }
 
 enum Discovery {
+    /// Samsung TVs answer SSDP; Android TVs advertise their remote service over Bonjour.
     static func scan(timeout: TimeInterval = 3) async -> [DiscoveredTV] {
+        async let android = AndroidTVDiscovery.scan(timeout: timeout)
         let hosts = await Task.detached { ssdpSearch(timeout: timeout) }.value
-        return await withTaskGroup(of: DiscoveredTV?.self) { group in
+        let samsung = await withTaskGroup(of: DiscoveredTV?.self) { group in
             for host in hosts {
                 group.addTask {
                     guard let info = try? await TVRestClient(host: host).info(timeout: 2) else { return nil }
@@ -104,8 +108,19 @@ enum Discovery {
             }
             var found: [DiscoveredTV] = []
             for await tv in group { if let tv { found.append(tv) } }
-            return found.sorted { ($0.isFrame ? 0 : 1, $0.name) < ($1.isFrame ? 0 : 1, $1.name) }
+            return found
         }
+        let others = await android.filter { tv in !samsung.contains { $0.host == tv.host } }
+        return (samsung + others).sorted { ($0.isFrame ? 0 : 1, $0.name) < ($1.isFrame ? 0 : 1, $1.name) }
+    }
+
+    /// For an address typed in: Samsung answers REST on 8001, Android TV listens on 6466. Unreachable counts as Samsung.
+    static func kind(of host: String) async -> TVKind {
+        async let samsung = (try? await TVRestClient(host: host).info(timeout: 2)) != nil
+        let probe = NWConnection(host: NWEndpoint.Host(host), port: 6466, using: .tcp)
+        defer { probe.cancel() }
+        let android = (try? await probe.ready(timeout: 2)) != nil
+        return await samsung || !android ? .samsung : .android
     }
 
     /// SSDP M-SEARCH; returns the addresses of anything that identifies as Samsung.
@@ -162,6 +177,24 @@ enum Discovery {
 }
 
 enum WakeOnLAN {
+    /// The TV's MAC address from this Mac's ARP cache, for TVs that don't report it. Known once the TV has answered.
+    static func macAddress(of host: String) async -> String? {
+        await Task.detached {
+            let arp = Process()
+            arp.executableURL = URL(fileURLWithPath: "/usr/sbin/arp")
+            arp.arguments = ["-n", host]
+            let pipe = Pipe()
+            arp.standardOutput = pipe
+            arp.standardError = FileHandle.nullDevice
+            guard (try? arp.run()) != nil else { return nil }
+            let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            arp.waitUntilExit()
+            // "? (192.168.1.20) at 5c:c3:36:27:b2:b4 on en0 ifscope [ethernet]"
+            guard let range = output.range(of: #"at ([0-9a-f]{1,2}(:[0-9a-f]{1,2}){5})"#, options: .regularExpression) else { return nil }
+            return String(output[range].dropFirst(3))
+        }.value
+    }
+
     /// Works when "Power On with Mobile" is enabled on the TV.
     @discardableResult
     static func wake(mac: String, near host: String?) -> Bool {

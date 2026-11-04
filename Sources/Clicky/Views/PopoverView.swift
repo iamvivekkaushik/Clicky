@@ -16,6 +16,11 @@ enum Tab: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Art Mode is The Frame's own service.
+    static func available(for kind: TVKind) -> [Tab] {
+        kind == .android ? allCases.filter { $0 != .art } : allCases
+    }
+
     var title: String {
         switch self {
         case .now: return "Now Playing"
@@ -46,7 +51,7 @@ struct PopoverView: View {
                 }
                 .frame(height: 560)
             } else {
-                TabBar(selection: $tab)
+                TabBar(selection: $tab, tabs: Tab.available(for: tv.prefs.kind))
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
                 ScrollView {
@@ -78,10 +83,13 @@ struct PopoverView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             tv.refreshNow()
         }
+        .onChange(of: tv.prefs.kind) { kind in
+            if !Tab.available(for: kind).contains(tab) { tab = .now }
+        }
     }
 
     @ViewBuilder private var content: some View {
-        switch tab {
+        switch Tab.available(for: tv.prefs.kind).contains(tab) ? tab : .now {
         case .now: NowView(tv: tv, tab: $tab)
         case .remote: RemoteView(tv: tv)
         case .apps: AppsView(tv: tv)
@@ -150,6 +158,7 @@ struct HeaderView: View {
 
     private var subtitle: String {
         guard tv.prefs.host != nil else { return "Not set up yet" }
+        if tv.isAndroid { return tv.remoteDevice.map { "\($0) · Android TV" } ?? "Android TV" }
         var parts = ["Samsung"]
         if tv.info?.isFrame ?? true { parts.append("The Frame") }
         parts.append("Tizen")
@@ -191,11 +200,12 @@ private struct TVSwitcher: View {
 
 struct TabBar: View {
     @Binding var selection: Tab
+    var tabs = Tab.allCases
     @Environment(\.accent) private var accent
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(Tab.allCases) { tab in
+            ForEach(tabs) { tab in
                 let selected = tab == selection
                 Button { selection = tab } label: {
                     Image(systemName: tab.symbol)
@@ -229,7 +239,7 @@ struct FooterView: View {
                 .font(.system(size: 10.5))
                 .foregroundColor(Theme.secondary)
             Spacer()
-            Text(tv.info?.modelName ?? "")
+            Text(tv.modelName)
                 .font(.system(size: 9, weight: .medium, design: .monospaced))
                 .foregroundColor(Theme.tertiary)
             Menu {

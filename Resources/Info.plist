@@ -28,14 +28,18 @@
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_androidtvremote2._tcp</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>NSHumanReadableCopyright</key>
-	<string>Personal project. Not affiliated with Samsung.</string>
+	<string>Personal project. Not affiliated with Samsung or Google.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Clicky finds and controls your Samsung TV on the local network.</string>
+	<string>Clicky finds and controls your Samsung or Android TV on the local network.</string>
 </dict>
 </plist>
