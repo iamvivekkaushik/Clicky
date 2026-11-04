@@ -21,6 +21,7 @@ enum TVError: LocalizedError {
     case badResponse(String)
     case art(String)
     case cast(String)
+    case adbOff
     case wrongCode
 
     var errorDescription: String? {
@@ -32,6 +33,7 @@ enum TVError: LocalizedError {
         case .badResponse(let what): return "Unexpected reply from the TV (\(what))."
         case .art(let what): return "Art Mode error: \(what)."
         case .cast(let what): return "Google Cast: \(what)."
+        case .adbOff: return "ADB debugging is off on the TV. Turn on USB debugging in its developer options."
         case .wrongCode: return "That code doesn't match the one on the TV."
         }
     }

@@ -75,6 +75,33 @@ struct SettingsView: View {
                         : "Name inputs after what's plugged in, like “PS5” or “Apple TV”. Samsung doesn't report the active input over the network, so Clicky remembers the one you picked here.")
             }
 
+            if tv.isAndroid {
+                Card {
+                    CardHeader(symbol: "terminal", title: "ADB debugging")
+                    switchRow("Use ADB debugging", isOn: Binding(get: { tv.prefs.useADB }, set: { tv.setADB($0) }))
+                    if let status = adbStatus {
+                        HStack(alignment: .top, spacing: 6) {
+                            StatusDot(color: adbColor, size: 5).padding(.top, 4)
+                            Text(status).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if tv.prefs.useADB {
+                        switchRow("Show what's on the TV", isOn: Binding(get: { tv.prefs.screenPreview }, set: { tv.setScreenPreview($0) }))
+                    }
+                    if tv.prefs.useADB, tv.prefs.screenPreview {
+                        HStack(spacing: 10) {
+                            Text("Update every").font(.system(size: 12))
+                            AccentSlider(value: Binding(get: { tv.prefs.previewInterval }, set: { tv.prefs.previewInterval = $0 }), range: 0.5...5, step: 0.5)
+                            Text(intervalTitle)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .monospacedDigit()
+                                .frame(width: 44, alignment: .trailing)
+                        }
+                    }
+                    Caption("With ADB, the Apps tab lists the apps on the TV's home screen with the TV's own names and icons, and Clicky can show the TV's screen while the Now or Remote tab is open. A screen grab can take the TV a second or two, so shorter intervals run back to back, and apps that protect their video, like Netflix, block grabs while they're open. On the TV, open Settings › Device Preferences › About and select Build seven times, then turn on USB debugging in Developer options.")
+                }
+            }
+
             Card {
                 CardHeader(symbol: "gearshape", title: "General")
                 HStack {
@@ -108,6 +135,39 @@ struct SettingsView: View {
             Text(tv.prefs.tvs.count > 1
                  ? "Clicky removes this TV with its pairing token and settings, and switches to your other TV. Screen time history stays."
                  : "Clicky removes its pairing token and settings for this TV. Screen time history stays.")
+        }
+    }
+
+    private var adbStatus: String? {
+        switch tv.adbLink {
+        case .off: return nil
+        case .connecting: return "Connecting over ADB…"
+        case .needsAllow: return "Choose Allow on the TV. Tick “Always allow from this computer” so it doesn't ask again."
+        case .connected: return "Connected. Apps come from the TV."
+        case .failed(let reason): return reason
+        }
+    }
+
+    private var intervalTitle: String {
+        let seconds = tv.prefs.previewInterval
+        return seconds < 1 ? "\(Int(seconds * 1000)) ms" : seconds.formatted(.number.precision(.fractionLength(0...1))) + " s"
+    }
+
+    private var adbColor: Color {
+        switch tv.adbLink {
+        case .connected: return Theme.online
+        case .failed: return Color(hex: 0xFF453A)
+        default: return Theme.warning
+        }
+    }
+
+    private func switchRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title).font(.system(size: 12))
+            Spacer()
+            Toggle("", isOn: isOn)
+                .toggleStyle(AccentSwitchStyle())
+                .labelsHidden()
         }
     }
 

@@ -16,6 +16,7 @@ import SwiftUI
 ///   input <port>        switch input the way the input buttons do
 ///   status              connect and print everything the app knows
 ///   cast <file> [s]     play a file the way the Cast tab does, print progress for s seconds (15), then stop
+///   screen [file.png]   grab an Android TV's screen over ADB, the way the screen preview does
 ///   upload-test         upload a generated image to My Photos, read it back, delete it
 ///   snapshot <folder>   render every tab to PNG using live data
 enum Probe {
@@ -178,6 +179,22 @@ enum Probe {
             }
             if tv.cast.isActive { await tv.cast.stop() }
             print("final: \(tv.cast.state)")
+        case "screen":
+            guard let host = tv.prefs.host, tv.isAndroid else { throw TVError.badResponse("screen needs an Android TV; run: use <ip> android") }
+            let adb = ADBClient(host: host)
+            adb.onPrompt = { print("Choose Allow on the TV…") }
+            try await adb.connect(promptTimeout: 120)
+            defer { adb.close() }
+            for round in 1...2 {
+                let started = Date()
+                let png = try await adb.run("screencap -p")
+                print("grab \(round): \(png.count) bytes in \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
+                if round == 2 {
+                    let file = URL(fileURLWithPath: arguments.count > 1 ? arguments[1] : "screen.png")
+                    try png.write(to: file)
+                    print("wrote \(file.path)")
+                }
+            }
         case "upload-test":
             try await uploadTest(tv)
         case "snapshot":
@@ -235,6 +252,9 @@ enum Probe {
         await tv.loadApps()
         if tv.artConnected {
             await tv.loadArtDetails()
+        }
+        if tv.isAndroid, tv.prefs.useADB, tv.prefs.screenPreview {
+            await tv.captureScreen()
         }
         try await Task.sleep(seconds: 1)
     }

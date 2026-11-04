@@ -10,6 +10,8 @@ struct NowView: View {
             PairingBanner(tv: tv)
             TVMockup(tv: tv)
                 .padding(.top, 4)
+                .onAppear { tv.watchScreen(true) }
+                .onDisappear { tv.watchScreen(false) }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     StatusDot(color: accent, size: 5)
@@ -144,6 +146,14 @@ struct TVMockup: View {
     }
 
     @ViewBuilder private var screenContent: some View {
+        if let shot = tv.screenshot, tv.screen != .off {
+            LiveScreen(image: shot)
+        } else {
+            placeholder
+        }
+    }
+
+    @ViewBuilder private var placeholder: some View {
         switch tv.screen {
         case .off:
             ZStack {
@@ -191,6 +201,27 @@ struct TVMockup: View {
             Color(hex: 0x050506)
             RadialGradient(colors: [color.opacity(0.55), color.opacity(0.08), .clear], center: .center, startRadius: 4, endRadius: 170)
         }
+    }
+}
+
+/// The TV's screen as last grabbed over ADB, marked live.
+struct LiveScreen: View {
+    let image: NSImage
+
+    var body: some View {
+        Image(nsImage: image)
+            .resizable()
+            .scaledToFill()
+            .overlay(alignment: .topLeading) {
+                Text("LIVE")
+                    .font(.system(size: 7.5, weight: .heavy))
+                    .kerning(0.6)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color(hex: 0xFF453A).opacity(0.9)))
+                    .padding(5)
+            }
     }
 }
 

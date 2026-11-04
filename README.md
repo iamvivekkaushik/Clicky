@@ -39,12 +39,16 @@ Clicky speaks the Android TV Remote Service (protocol v2), the one Google's TV r
 - **Pairing.** Clicky makes a self-signed RSA client certificate once and keeps it with its settings. Connecting on TLS port 6467 makes the TV show a six-character code; a SHA-256 of both certificates' public keys and the code proves the certificate, and the TV then accepts it on port 6466. The first byte of the hash must equal the first byte of the code, so a mistyped code is caught before anything is sent.
 - **What works.** Now Playing (the TV pushes the app in front, its power state and volume), the remote keys, text into the open field, opening apps by deep link or `market://launch?id=<package>`, Home for Close, HDMI 1–4 (`KEYCODE_TV_INPUT_HDMI_n`), Cast and Activity. Power off is `KEYCODE_POWER`; power on is `KEYCODE_POWER` while the remote connection survives standby, otherwise Wake-on-LAN to the MAC address from this Mac's ARP cache.
 - **Cast.** Files play through Google Cast on port 8009 (TLS, `CastMessage` protobufs with JSON payloads, 4-byte length prefix): Clicky launches the Default Media Receiver (`CC1AD845`), sends `LOAD` with this Mac's file URL and polls `GET_STATUS`. When a video ends Clicky closes the receiver, so the TV goes back to what it showed before. The receiver reports a photo as `PAUSED` with no length and answers `PLAY` with `NOT_SUPPORTED`, so photos show as "Showing on the TV" without a pause button.
-- **What doesn't.** Art Mode is The Frame's own service, so that tab is hidden. The protocol has no pointer, so the cursor pad is too. The volume slider presses volume keys until the level matches, since the TV reports its volume but takes no level. Android TVs don't list their apps: the Apps tab shows popular apps and adds any others once they're on screen.
+- **Screen preview.** Off by default; Settings › ADB debugging › Show what's on the TV turns it on per TV. Clicky has its own ADB client (TCP 5555, RSA key made once, so the TV asks to allow this Mac one time) and runs `exec:screencap -p` every 0.5–5 seconds (3 by default, set under the switch), and right after a key press, while the Now or Remote tab is open in the popover. The frame replaces the mockup on Now and sits above the D-pad on Remote. It needs Developer options › USB debugging on the TV. Apps with secure windows (Netflix and other protected video) block grabs entirely while in front: `screencap` exits 1 with no output, so Clicky shows the app's tile and picks up again when the app closes.
+- **ADB debugging** (Settings, per TV, off by default) makes the Apps tab list exactly the apps on the TV's home screen, with the TV's own names and icons, and allows the screen preview. ADB only knows package names, so Clicky pushes a 4 KB helper to `/data/local/tmp` and runs it with `app_process`; it asks the TV's package manager for `LEANBACK_LAUNCHER` activities and prints package, name and a base64 PNG icon per line. The helper's source is `scripts/android-helper/ClickyApps.java`; `scripts/build-android-helper.sh` compiles it with the Android SDK and embeds the dex in `Sources/Clicky/Net/AndroidHelper.swift`, so ordinary builds don't need the SDK.
+- **What doesn't.** Art Mode is The Frame's own service, so that tab is hidden. The protocol has no pointer, so the cursor pad is too. The volume slider presses volume keys until the level matches, since the TV reports its volume but takes no level. Without ADB, Android TVs don't list their apps: the Apps tab shows popular apps and adds any others once they're on screen.
 
 Notes from testing on a Xiaomi Mi TV (MiTV-AXSO2, remote service 7.00):
 - A certificate the TV doesn't know fails the TLS handshake (`errSSLPeerBadCert`, -9825), which Clicky reads as "not paired".
 - The TV pings every 5 seconds and drops clients that don't answer; Clicky treats 20 seconds of silence as a lost connection.
 - The app in front arrives as `RemoteImeKeyInject.app_info.app_package` about a second after it changes, including the launcher (`com.google.android.tvlauncher`) after Home.
+- Over ADB the TV lists 15 home-screen apps in about 2 seconds, matching its own Apps row, including ones whose names can't be guessed from the package (`com.mitv.dream` is "Mi Wallpaper", `com.xiaomi.mitv.smartshare` is "Miracast").
+- A screen grab is a 1920×1080 PNG of about 180 KB and takes 1.5–1.7 s over Wi-Fi. Clicky's ADB public key encoding matches `adb keygen` byte for byte.
 - Turning it off with the remote is a full shutdown, not standby (`sys.boot.reason` is `shutdown,userrequested` and uptime restarts). Its only network link is Wi-Fi and it has no network standby setting, so nothing over the network turns it on; Wake-on-LAN goes unanswered and the TV's address stops answering ARP.
 
 ## Sharing
@@ -80,9 +84,10 @@ swift build
 .build/debug/Clicky --probe snapshot ./snapshots
 .build/debug/Clicky --probe key 3
 .build/debug/Clicky --probe cast ~/Movies/clip.mp4 20
+.build/debug/Clicky --probe screen ./screen.png
 ```
 
-`upload-test` uploads a generated image to My Photos, reads it back and deletes it. `snapshot` renders every tab to PNG with live data. `pair` on an Android TV asks for the code the TV shows; `key` presses one Android KeyEvent code; `cast <file> [seconds]` plays a file the way the Cast tab does and prints its progress. Set `CLICKY_DEBUG=1` to print raw WebSocket and Android TV traffic, and `CLICKY_SETTINGS=<domain>` to use another defaults domain so probes don't touch the app's saved TVs.
+`upload-test` uploads a generated image to My Photos, reads it back and deletes it. `snapshot` renders every tab to PNG with live data. `pair` on an Android TV asks for the code the TV shows; `key` presses one Android KeyEvent code; `cast <file> [seconds]` plays a file the way the Cast tab does and prints its progress; `screen [file.png]` grabs an Android TV's screen over ADB. Set `CLICKY_DEBUG=1` to print raw WebSocket and Android TV traffic, and `CLICKY_SETTINGS=<domain>` to use another defaults domain so probes don't touch the app's saved TVs.
 
 ## What Samsung doesn't expose locally
 
@@ -96,7 +101,7 @@ swift build
 ```
 Sources/Clicky/
   Net/        REST + SSDP + Wake-on-LAN, WebSocket channels, Art API + image transfer, UPnP, DLNA file server,
-              Android TV remote (TLS + protobuf, pairing, client certificate, Bonjour discovery), Google Cast
+              Android TV remote (TLS + protobuf, pairing, client certificate, Bonjour discovery), Google Cast, ADB screen capture
   Model/      TVController (polling, state, actions), preferences, activity store, cast session, catalogs
   Views/      Menu bar popover and one view per tab
   Probe.swift Command-line diagnostics

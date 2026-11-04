@@ -25,6 +25,13 @@ struct TVProfile: Codable, Identifiable, Equatable {
     var inputs = (1...4).map { InputConfig(port: $0, name: "HDMI \($0)", visible: true) }
     /// Input chosen from this app; the TV doesn't report its current source locally.
     var lastInput: Int?
+    /// Use ADB debugging to list the TV's apps and, with `screenPreview`, show its screen. Android TV only; nil
+    /// reads as whatever `screenPreview` was, since that setting used ADB before this one existed.
+    var useADB: Bool?
+    /// Show the TV's screen in Clicky, grabbed over ADB. Android TV only; nil reads as off.
+    var screenPreview: Bool?
+    /// Seconds between screen grabs, 0.5 to 5; nil reads as 3.
+    var previewInterval: Double?
 
     var displayName: String { roomName.isEmpty ? host ?? "New TV" : roomName }
 }
@@ -80,6 +87,9 @@ final class Preferences: ObservableObject {
     @Published var hiddenApps: [String] { didSet { edit { $0.hiddenApps = hiddenApps } } }
     @Published var inputs: [InputConfig] { didSet { edit { $0.inputs = inputs } } }
     @Published var lastInput: Int? { didSet { edit { $0.lastInput = lastInput } } }
+    @Published var useADB: Bool { didSet { edit { $0.useADB = useADB } } }
+    @Published var screenPreview: Bool { didSet { edit { $0.screenPreview = screenPreview } } }
+    @Published var previewInterval: Double { didSet { edit { $0.previewInterval = previewInterval } } }
 
     @Published var uploadMatte: String { didSet { save(uploadMatte, "uploadMatte") } }
     @Published var showAfterUpload: Bool { didSet { save(showAfterUpload, "showAfterUpload") } }
@@ -103,6 +113,9 @@ final class Preferences: ObservableObject {
         hiddenApps = active.hiddenApps
         inputs = active.inputs
         lastInput = active.lastInput
+        useADB = active.useADB ?? active.screenPreview ?? false
+        screenPreview = active.screenPreview ?? false
+        previewInterval = active.previewInterval ?? 3
         uploadMatte = store.string(forKey: "uploadMatte") ?? "none"
         showAfterUpload = store.object(forKey: "showAfterUpload") as? Bool ?? true
         persist()
@@ -150,6 +163,9 @@ final class Preferences: ObservableObject {
         hiddenApps = profile.hiddenApps
         inputs = profile.inputs
         lastInput = profile.lastInput
+        useADB = profile.useADB ?? profile.screenPreview ?? false
+        screenPreview = profile.screenPreview ?? false
+        previewInterval = profile.previewInterval ?? 3
         loading = false
         persist()
     }
@@ -180,6 +196,8 @@ final class Preferences: ObservableObject {
         token = nil
         macAddress = nil
         lastInput = nil
+        useADB = false
+        screenPreview = false
     }
 
     func input(_ port: Int) -> InputConfig {

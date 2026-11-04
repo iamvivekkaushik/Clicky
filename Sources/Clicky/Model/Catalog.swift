@@ -67,6 +67,8 @@ enum AppCatalog {
         "com.google.android.youtube.tvmusic": AppBrand(name: "YouTube Music", color: Color(hex: 0xFF0033), mark: "♪", appStoreID: 1017492454),
         "com.android.vending": AppBrand(name: "Play Store", color: Color(hex: 0x01875F), mark: "▶"),
         "com.android.tv.settings": AppBrand(name: "Settings", color: Color(hex: 0x8E8E93), mark: "⚙"),
+        // Chromecast built-in, in front while something is cast to the TV.
+        "com.google.android.apps.mediashell": AppBrand(name: "Chromecast", color: Color(hex: 0x4285F4), mark: "cast"),
     ]
 
     /// Preferred order when picking default favorites from what's installed.

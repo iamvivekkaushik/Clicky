@@ -19,6 +19,12 @@ final class TVController: ObservableObject {
         case input(Int)
     }
 
+    /// The ADB connection to an Android TV, used for its app list and the screen preview.
+    enum ADBLink: Equatable {
+        case off, connecting, needsAllow, connected
+        case failed(String)
+    }
+
     enum UploadState: Equatable {
         case idle
         case working(String)
@@ -40,6 +46,9 @@ final class TVController: ObservableObject {
     @Published private(set) var icons: [String: NSImage] = [:]
     @Published private(set) var keyboardOpen = false
     @Published private(set) var discovered: [DiscoveredTV] = []
+    @Published private(set) var adbLink: ADBLink = .off
+    /// What the Android TV shows, while the preview is on and a tab showing it is open.
+    @Published private(set) var screenshot: NSImage?
     @Published private(set) var scanning = false
     @Published private(set) var message: String?
 
@@ -67,6 +76,11 @@ final class TVController: ObservableObject {
     private var androidPairing: AndroidTVPairing?
     /// Set when an Android TV was just chosen: pair if it doesn't know this Mac yet.
     private var pairIfNeeded = false
+    private var adb: ADBClient?
+    private var adbRetryAt = Date.distantPast
+    private var previewLoop: Task<Void, Never>?
+    private var previewViewers = 0
+    private var captureSoon = false
     private var loop: Task<Void, Never>?
     private var ticking = false
     private var pairingRequested = false
@@ -88,6 +102,8 @@ final class TVController: ObservableObject {
     private var iconsUnsupported = false
     private var storeIconsTried = Set<String>()
     private var appListUnsupported = false
+    /// The Apps tab shows what the Android TV reported over ADB, so apps seen in front aren't added to it.
+    private var appsFromTV = false
     private var forwarding: [AnyCancellable] = []
 
     init(autostart: Bool = true) {
@@ -265,6 +281,9 @@ final class TVController: ObservableObject {
         client?.close()
         androidPairing?.close()
         androidPairing = nil
+        adb?.close()
+        adb = nil
+        screenshot = nil
         keyboardOpen = false
     }
 
@@ -325,7 +344,10 @@ final class TVController: ObservableObject {
     }
 
     private func setScreen(_ new: Screen) {
-        if screen != new { screen = new }
+        guard screen != new else { return }
+        screen = new
+        // A new app in front: grab it now rather than at the next interval.
+        captureSoon = true
     }
 
     private func recordActivity(until now: Date) {
@@ -442,8 +464,8 @@ final class TVController: ObservableObject {
         if AndroidCatalog.isInput(id) { return setScreen(prefs.lastInput.map(Screen.input) ?? .tv) }
         lastVisibleApp = id
         if prefs.lastInput != nil { prefs.lastInput = nil }
-        if !apps.contains(where: { $0.id == id }) {
-            // Android TVs don't list their apps, so the Apps tab learns them as they come up.
+        if !appsFromTV, !apps.contains(where: { $0.id == id }) {
+            // Without ADB the TV doesn't list its apps, so the Apps tab learns them as they come up.
             apps.append(TVApp(id: id, name: appName(id)))
             apps.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             Preferences.store.set(try? JSONEncoder().encode(apps), forKey: prefs.appsKey)
@@ -452,7 +474,9 @@ final class TVController: ObservableObject {
         setScreen(.app(id: id, name: appName(id)))
     }
 
+    /// The name the TV gave it over ADB, else the catalog's, else one made from the package name.
     private func appName(_ id: String) -> String {
+        if appsFromTV, let app = apps.first(where: { $0.id == id }) { return app.name }
         if AppCatalog.isKnown(id) { return AppCatalog.brand(id: id, name: id).name }
         return apps.first { $0.id == id }?.name ?? AndroidCatalog.name(id)
     }
@@ -634,6 +658,7 @@ final class TVController: ObservableObject {
         pairingRequested = false
         link = prefs.host == nil ? .setup : .connecting
         refreshNow()
+        updatePreviewLoop()
     }
 
     private func resetState() {
@@ -650,6 +675,7 @@ final class TVController: ObservableObject {
         apps = []
         icons = [:]
         appListUnsupported = false
+        appsFromTV = false
         volume = 0
         muted = false
         keyboardOpen = false
@@ -666,6 +692,8 @@ final class TVController: ObservableObject {
         iconsUnsupported = false
         remoteDevice = nil
         pairIfNeeded = false
+        adbLink = .off
+        adbRetryAt = .distantPast
         remoteFailures = 0
         remoteRetryAt = .distantPast
         artRetryAt = .distantPast
@@ -674,7 +702,10 @@ final class TVController: ObservableObject {
     // MARK: - Remote
 
     func press(_ key: RemoteKey) {
-        if isAndroid { return sendAndroid { try await $0.key(key.androidCode) } }
+        if isAndroid {
+            captureSoon = true
+            return sendAndroid { try await $0.key(key.androidCode) }
+        }
         send { try await $0.key(key.rawValue) }
     }
 
@@ -932,7 +963,10 @@ final class TVController: ObservableObject {
             apps = cached
         }
         if isAndroid {
-            // Popular apps plus those seen in front; the TV can't say which are installed.
+            if prefs.useADB, let list = await homeScreenApps(), !list.isEmpty, prefs.activeID == profile {
+                return await showHomeScreenApps(list, host: host)
+            }
+            // Without ADB: popular apps plus those seen in front, since the TV can't say which are installed.
             let missing = AppCatalog.androidPopular.filter { id in !apps.contains { $0.id == id } }
             apps = (apps + missing.map { TVApp(id: $0, name: appName($0)) })
                 .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -958,6 +992,38 @@ final class TVController: ObservableObject {
             let picks = Array(AppCatalog.popular.filter(installed.contains).prefix(4))
             if !picks.isEmpty, picks != prefs.favorites { prefs.favorites = picks }
         }
+        await loadIcons()
+    }
+
+    private func homeScreenApps() async -> [ADBClient.HomeApp]? {
+        if adb == nil { await connectADB() }
+        guard let adb else { return nil }
+        do {
+            return try await adb.homeScreenApps()
+        } catch {
+            Debug.log("adb apps: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// The TV's home screen apps replace the guesses, with the TV's own names and icons.
+    private func showHomeScreenApps(_ list: [ADBClient.HomeApp], host: String) async {
+        appsFromTV = true
+        apps = list.map { TVApp(id: $0.id, name: $0.name) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        Preferences.store.set(try? JSONEncoder().encode(apps), forKey: prefs.appsKey)
+        let cache = ImageCache(tv: host, kind: "icons")
+        for app in list {
+            guard let data = app.icon, let image = NSImage(data: data) else { continue }
+            icons[app.id] = image
+            cache.store(data, for: app.id)
+        }
+        if !prefs.favoritesCustomized {
+            let installed = Set(apps.map(\.id)).subtracting(prefs.hiddenApps)
+            let picks = Array(AppCatalog.androidPopular.filter(installed.contains).prefix(4))
+            if !picks.isEmpty, picks != prefs.favorites { prefs.favorites = picks }
+        }
+        // Apps that only have a TV banner get an icon from the App Store, as without ADB.
         await loadIcons()
     }
 
@@ -1018,6 +1084,115 @@ final class TVController: ObservableObject {
             guard let image = NSImage(data: data) else { continue }
             icons[appID] = image
             cache.store(data, for: appID)
+        }
+    }
+
+    // MARK: - Screen preview
+
+    /// Turns ADB debugging on or off for an Android TV. With it, the Apps tab lists what's on the TV and the screen
+    /// preview can be turned on. Turning it on connects right away, so the TV asks to allow this Mac while the
+    /// setting is still on screen.
+    func setADB(_ on: Bool) {
+        prefs.useADB = on
+        adb?.close()
+        adb = nil
+        screenshot = nil
+        appsFromTV = false
+        adbRetryAt = .distantPast
+        adbLink = on ? .connecting : .off
+        Task {
+            if on { await connectADB() }
+            await loadApps()
+        }
+        updatePreviewLoop()
+    }
+
+    func setScreenPreview(_ on: Bool) {
+        prefs.screenPreview = on
+        if !on { screenshot = nil }
+        captureSoon = true
+        updatePreviewLoop()
+    }
+
+    /// Views that show the TV screen call this as they appear and disappear; Clicky only grabs the screen while
+    /// one is up, since each grab costs the TV a second of work.
+    func watchScreen(_ watching: Bool) {
+        previewViewers = max(0, previewViewers + (watching ? 1 : -1))
+        if watching { captureSoon = true }
+        updatePreviewLoop()
+    }
+
+    private var previewWanted: Bool { isAndroid && prefs.useADB && prefs.screenPreview && previewViewers > 0 }
+
+    private func updatePreviewLoop() {
+        guard previewWanted, previewLoop == nil else { return }
+        previewLoop = Task { [weak self] in
+            while let self, !Task.isCancelled, self.previewWanted {
+                let started = Date()
+                // The popover is the key window while it's open; nothing to show once it closes.
+                if NSApp.keyWindow != nil, self.link == .connected, self.screen != .off {
+                    await self.captureScreen()
+                } else if self.screen == .off {
+                    self.screenshot = nil
+                }
+                // The interval counts from the start of a grab, so one slower than it runs straight into the next.
+                // A key press cuts the wait short.
+                while !Task.isCancelled, !self.captureSoon, Date().timeIntervalSince(started) < self.prefs.previewInterval {
+                    try? await Task.sleep(seconds: 0.1)
+                }
+                self.captureSoon = false
+            }
+            self?.previewLoop = nil
+        }
+    }
+
+    private func connectADB() async {
+        guard isAndroid, prefs.useADB, let host = prefs.host, adb == nil, Date() >= adbRetryAt else { return }
+        let profile = prefs.activeID
+        let client = ADBClient(host: host)
+        client.onPrompt = { [weak self] in self?.adbLink = .needsAllow }
+        // Keeps a slow connect from looking like a second request.
+        adbRetryAt = .distantFuture
+        adbLink = .connecting
+        do {
+            try await client.connect()
+            guard prefs.activeID == profile, prefs.useADB else { return client.close() }
+            adb = client
+            adbRetryAt = .distantPast
+            adbLink = .connected
+            captureSoon = true
+        } catch TVError.unauthorized {
+            guard prefs.activeID == profile else { return }
+            // Don't keep asking on the TV; turning ADB off and on asks again.
+            adbLink = .failed("Not allowed on the TV. Turn ADB debugging off and on to ask again.")
+        } catch {
+            guard prefs.activeID == profile else { return }
+            adbRetryAt = Date().addingTimeInterval(30)
+            adbLink = .failed(error.localizedDescription)
+        }
+    }
+
+    /// One grab; the preview loop calls it, and so does `--probe snapshot`.
+    func captureScreen() async {
+        if adb == nil { await connectADB() }
+        guard let adb else { return }
+        let profile = prefs.activeID
+        do {
+            let png = try await adb.run("screencap -p")
+            guard prefs.activeID == profile, self.adb === adb else { return }
+            // While an app with a secure window is in front, screencap fails and prints nothing; the TV allows no
+            // grab at all, not even a black one, so the app's tile shows instead.
+            guard !png.isEmpty, let image = NSImage(data: (try? ImagePrep.jpeg(from: png, maxPixels: 960)) ?? png) else {
+                screenshot = nil
+                return
+            }
+            screenshot = image
+            adbLink = .connected
+        } catch {
+            // Reconnects on the next round; the TV may have gone to sleep.
+            Debug.log("screencap: \(error.localizedDescription)")
+            adb.close()
+            if self.adb === adb { self.adb = nil }
         }
     }
 

@@ -19,6 +19,13 @@ struct RemoteView: View {
                             .foregroundColor(Theme.secondary)
                     }
                 }
+                if let shot = tv.screenshot, tv.screen != .off {
+                    // Follow the TV from here while pressing keys.
+                    LiveScreen(image: shot)
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
+                }
                 HStack(spacing: 0) {
                     VStack(spacing: 14) {
                         IconButton(symbol: "house", size: 36, help: "Home") { tv.press(.home) }
@@ -60,8 +67,14 @@ struct RemoteView: View {
                 WideButton(symbol: "list.bullet.rectangle", title: "Guide") { tv.press(.guide) }
             }
         }
-        .onAppear(perform: installKeyMonitor)
-        .onDisappear(perform: removeKeyMonitor)
+        .onAppear {
+            installKeyMonitor()
+            tv.watchScreen(true)
+        }
+        .onDisappear {
+            removeKeyMonitor()
+            tv.watchScreen(false)
+        }
     }
 
     private func installKeyMonitor() {

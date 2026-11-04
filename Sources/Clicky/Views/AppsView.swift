@@ -55,9 +55,11 @@ struct AppsView: View {
                     }
                 }
                 HStack(alignment: .firstTextBaseline) {
-                    Caption(tv.isAndroid
-                            ? "Click to open on the TV. Android TVs don't list their apps, so others appear once they're on screen. Right-click to hide or change favorites."
-                            : "Click to open on the TV. Right-click to quit, hide or change favorites.")
+                    Caption(!tv.isAndroid
+                            ? "Click to open on the TV. Right-click to quit, hide or change favorites."
+                            : tv.prefs.useADB
+                            ? "Click to open on the TV. Right-click to hide or change favorites."
+                            : "Click to open on the TV. Without ADB the TV doesn't list its apps, so others appear once they're on screen; turn on ADB debugging in Settings for the TV's own list. Right-click to hide or change favorites.")
                     Spacer(minLength: 8)
                     if hiddenCount > 0 || showHidden {
                         Button(showHidden ? "Done" : "\(hiddenCount) hidden") { showHidden.toggle() }
