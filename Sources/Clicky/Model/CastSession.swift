@@ -3,6 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Where a file plays: Samsung's DLNA renderer, or the Default Media Receiver on a Google Cast device.
+@MainActor
 protocol MediaRenderer {
     func load(_ url: URL, title: String, mime: String) async throws
     func play() async throws
