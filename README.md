@@ -1,10 +1,48 @@
-# Clicky
+<h1 align="center">
+  <img src="assets/logo.png" alt="Clicky logo" width="200">
+  <br>
+  Clicky
+</h1>
 
-A macOS menu bar app that controls a Samsung **The Frame** TV over your local network. No cloud, no Samsung account. It also controls **Android TV and Google TV** (see [Android TV and Google TV](#android-tv-and-google-tv)).
+<p align="center">
+  <strong>You click and the TV obeys.</strong>
+</p>
 
-It started as a Samsung port of an LG webOS menu bar remote. LG's picture sliders became Art Mode controls, since that's what The Frame does that other TVs don't.
+<p align="center">
+  <a href="https://github.com/iamvivekkaushik/Clicky/stargazers"><img src="https://img.shields.io/github/stars/iamvivekkaushik/Clicky?style=flat-square" alt="GitHub stars"></a>
+  <a href="https://github.com/iamvivekkaushik/Clicky/releases/latest"><img src="https://img.shields.io/github/v/release/iamvivekkaushik/Clicky?style=flat-square" alt="Release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-black?style=flat-square&logo=apple" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-black?style=flat-square" alt="Universal: Apple silicon and Intel">
+</p>
+
+<p align="center">
+  A macOS menu bar remote for Samsung <strong>The Frame</strong> and other Samsung TVs,<br>
+  <strong>Android TV</strong> and <strong>Google TV</strong>. It works over your local network:<br>
+  no cloud, no Samsung account.
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> &middot;
+  <a href="#tabs">Features</a> &middot;
+  <a href="#android-tv-and-google-tv">Android TV</a> &middot;
+  <a href="#build-and-run">Build from Source</a>
+</p>
+
+---
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="Clicky controlling The Frame in Art Mode, its remote, and the apps on an Android TV" width="900">
+</p>
+
+## Install
+
+**[Download the DMG](https://github.com/iamvivekkaushik/Clicky/releases/latest)**, open it and drag Clicky to Applications.
+
+Clicky isn't notarized, so macOS blocks the first launch. On macOS 15+, allow it under System Settings › Privacy & Security › Open Anyway; on 13–14, Control-click the app › Open.
 
 ## Tabs
+
+Clicky started as a Samsung port of an LG webOS menu bar remote. LG's picture sliders became Art Mode controls, since that's what The Frame does that other TVs don't.
 
 | Tab | What it does | How it talks to the TV |
 |---|---|---|
