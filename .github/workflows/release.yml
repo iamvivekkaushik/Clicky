@@ -1,0 +1,20 @@
+# Pushing a tag like v1.1 builds the universal DMG and publishes it as a GitHub release.
+# The tag must match CFBundleShortVersionString, which names the DMG; otherwise the last step finds no file.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/package.sh
+      - run: gh release create "$GITHUB_REF_NAME" "dist/Clicky-${GITHUB_REF_NAME#v}.dmg" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

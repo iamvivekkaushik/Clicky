@@ -61,6 +61,13 @@ This writes `dist/Clicky-<version>.dmg`: a universal (Apple silicon + Intel) app
 
 Bump `CFBundleShortVersionString` in `Resources/Info.plist` before sharing a new build.
 
+To publish a release, commit the bump and push a matching tag. `.github/workflows/release.yml` builds the DMG and attaches it to a GitHub release:
+
+```bash
+git tag v1.1
+git push origin master v1.1
+```
+
 ## Probe mode
 
 The same binary has a command-line mode for checking the protocols against a real TV:
