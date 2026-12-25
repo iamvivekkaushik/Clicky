@@ -40,6 +40,8 @@
 
 Clicky isn't notarized, so macOS blocks the first launch. On macOS 15+, allow it under System Settings › Privacy & Security › Open Anyway; on 13–14, Control-click the app › Open.
 
+Clicky checks GitHub for a newer release at launch and once a day. It downloads and installs one only when you click **Update**, then reopens. **Check for Updates…**, in the menu bar icon's right-click menu and the popover's bottom menu, does it right away.
+
 ## Tabs
 
 Clicky started as a Samsung port of an LG webOS menu bar remote. LG's picture sliders became Art Mode controls, since that's what The Frame does that other TVs don't.

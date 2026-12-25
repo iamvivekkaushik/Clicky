@@ -34,4 +34,6 @@ SET UP THE TV
 - Several TVs: click the small arrows next to the TV name to add or switch.
 
 Clicky talks to the TV only on your local network. No account, no cloud.
+Once a day it asks GitHub for a newer version, and installs it only when you
+click Update.
 Not affiliated with Samsung or Google.

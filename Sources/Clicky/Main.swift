@@ -28,6 +28,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view)
             return nil
         }
+        // At launch, then once a day.
+        Task {
+            while true {
+                await Updates.check(automatic: true)
+                try? await Task.sleep(seconds: 24 * 60 * 60)
+            }
+        }
     }
 
     private func statusMenu() -> NSMenu {
@@ -35,6 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let refresh = NSMenuItem(title: "Refresh", action: #selector(refresh), keyEquivalent: "")
         refresh.target = self
         menu.addItem(refresh)
+        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updates.target = self
+        menu.addItem(updates)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Clicky",
                                 action: #selector(NSApplication.terminate(_:)),
@@ -44,6 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func refresh() {
         tv.refreshNow()
+    }
+
+    @objc private func checkForUpdates() {
+        Task { await Updates.check(automatic: false) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

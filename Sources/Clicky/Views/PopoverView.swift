@@ -246,6 +246,7 @@ struct FooterView: View {
                 Button("Settings…") { showingSettings = true }
                     .disabled(tv.link == .setup)
                 Button("Refresh") { tv.refreshNow() }
+                Button("Check for Updates…") { Task { await Updates.check(automatic: false) } }
                 Divider()
                 Button("Quit Clicky") { NSApp.terminate(nil) }
             } label: {
